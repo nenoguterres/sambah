@@ -25,8 +25,7 @@ test("aplicativo usa o fluxo real de alerta, resposta e conclusão do SamBah", a
     "/api/auth/login",
     "/api/call-center/alerts",
     "/api/conversas/",
-    "/responder",
-    "/resolve"
+    "/responder"
   ]) {
     assert.match(client, new RegExp(route.replaceAll("/", "\\/")));
   }
@@ -34,11 +33,13 @@ test("aplicativo usa o fluxo real de alerta, resposta e conclusão do SamBah", a
   assert.match(server, /url\.pathname === "\/api\/call-center\/alerts"/);
   assert.match(server, /conversaResponderMatch/);
   assert.match(server, /conversaActionMatch/);
+  const activity = await read("android/sambah-atendimento/app/src/main/java/br/com/insano/sambah/MainActivity.java");
+  assert.match(activity, /changeStatus\("resolve"\)/);
 });
 
 test("APK mantém escopo mínimo aprovado", async () => {
   const activity = await read("android/sambah-atendimento/app/src/main/java/br/com/insano/sambah/MainActivity.java");
-  assert.match(activity, /Chamadas pendentes/);
+  assert.match(activity, /Buscar nome ou telefone/);
   assert.match(activity, /Responder/);
   assert.match(activity, /Concluir/);
   assert.doesNotMatch(activity, /dashboard|campanha|pagamento|cardápio|estoque/i);
