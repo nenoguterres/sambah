@@ -1,9 +1,8 @@
 package br.com.insano.sambah;
 
-import com.sun.net.httpserver.HttpServer;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicInteger;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -11,49 +10,46 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ApiClientTest {
-    private HttpServer server;
+    private MockWebServer server;
     private ApiClient api;
     @Before public void start() throws Exception {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        api = new ApiClient("http://127.0.0.1:" + server.getAddress().getPort()); server.start();
+        server = new MockWebServer(); server.start();
+        String url = server.url("/").toString(); api = new ApiClient(url.substring(0, url.length() - 1));
     }
-    @After public void stop() { server.stop(0); }
+    @After public void stop() throws Exception { server.shutdown(); }
     @Test public void cookieIsSentAndRefreshedWithoutItsAttributes() throws Exception {
-        server.createContext("/api/conversas", exchange -> {
-            assertEquals("session=one", exchange.getRequestHeaders().getFirst("Cookie"));
-            byte[] body = "{\"ok\":true,\"items\":[]}".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Set-Cookie", "session=two; HttpOnly; Secure; Path=/");
-            exchange.sendResponseHeaders(200, body.length); exchange.getResponseBody().write(body); exchange.close();
-        });
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"items\":[]}")
+                .addHeader("Set-Cookie", "session=two; HttpOnly; Secure; Path=/"));
         ApiClient.Result result = api.conversations("session=one");
         assertTrue(result.ok()); assertEquals("session=two", result.cookie);
+        assertEquals("session=one", server.takeRequest().getHeader("Cookie"));
     }
     @Test public void retryCarriesTheSameManualSendIdOverHttp() throws Exception {
-        PendingReply attempt = PendingReply.create("Teste de resposta"); AtomicInteger calls = new AtomicInteger();
-        server.createContext("/api/conversas/wa_1/responder", exchange -> {
-            try {
-                JSONObject body = new JSONObject(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-                assertEquals(attempt.id, body.getString("manualSendId")); assertEquals(attempt.text, body.getString("text")); calls.incrementAndGet();
-                byte[] response = "{\"ok\":true,\"duplicate\":true,\"enviado\":false}".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(200, response.length); exchange.getResponseBody().write(response);
-            } catch (Exception error) { throw new RuntimeException(error); } finally { exchange.close(); }
-        });
-        assertFalse(ConversationData.sent(api.reply("wa_1", attempt.text, attempt.id, "session=one").json));
-        assertFalse(ConversationData.sent(api.reply("wa_1", attempt.text, attempt.id, "session=one").json)); assertEquals(2, calls.get());
+        PendingReply attempt = PendingReply.create("Teste de resposta");
+        for (int i = 0; i < 2; i++) {
+            server.enqueue(new MockResponse().setBody("{\"ok\":true,\"duplicate\":true,\"enviado\":false}"));
+            assertFalse(ConversationData.sent(api.reply("wa_1", attempt.text, attempt.id, "session=one").json));
+            RecordedRequest request = server.takeRequest();
+            JSONObject body = new JSONObject(request.getBody().readUtf8());
+            assertEquals(attempt.id, body.getString("manualSendId")); assertEquals(attempt.text, body.getString("text"));
+            assertEquals("/api/conversas/wa_1/responder", request.getPath());
+        }
     }
     @Test public void redirectDoesNotForwardSessionOrReportSuccess() throws Exception {
-        AtomicInteger leaked = new AtomicInteger();
-        server.createContext("/api/conversas", exchange -> {
-            exchange.getResponseHeaders().add("Location", "/other-host"); exchange.sendResponseHeaders(302, -1); exchange.close();
-        });
-        server.createContext("/other-host", exchange -> { leaked.incrementAndGet(); exchange.sendResponseHeaders(200, -1); exchange.close(); });
-        ApiClient.Result result = api.conversations("session=private"); assertFalse(result.ok()); assertEquals(302, result.status); assertEquals(0, leaked.get());
+        server.enqueue(new MockResponse().setResponseCode(302).addHeader("Location", server.url("/other-host")));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true}"));
+        ApiClient.Result result = api.conversations("session=private");
+        assertFalse(result.ok()); assertEquals(302, result.status); assertEquals(1, server.getRequestCount());
     }
     @Test public void htmlOutageHasReadableErrorAndIsNotSuccess() throws Exception {
-        server.createContext("/api/conversas", exchange -> {
-            byte[] body = "<html>Bad Gateway</html>".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(502, body.length); exchange.getResponseBody().write(body); exchange.close();
-        });
+        server.enqueue(new MockResponse().setResponseCode(502).setBody("<html>Bad Gateway</html>"));
         ApiClient.Result result = api.conversations("session=one"); assertFalse(result.ok()); assertTrue(result.error().contains("indisponível"));
+    }
+    @Test public void completingConversationUsesExistingRouteAndExpectedVersion() throws Exception {
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"conversa\":{\"version\":8}}"));
+        assertTrue(api.action("wa_1", "resolve", 7, "session=one").ok());
+        RecordedRequest request = server.takeRequest();
+        assertEquals("/api/conversas/wa_1/resolve", request.getPath());
+        assertEquals(7, new JSONObject(request.getBody().readUtf8()).getInt("expectedVersion"));
     }
 }
