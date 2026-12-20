@@ -61,6 +61,21 @@ final class ConversationData {
         return "Envio não confirmado";
     }
     static boolean sent(JSONObject result) { return result.optBoolean("enviado", false); }
+    static boolean rejected(JSONObject result) {
+        JSONObject message = result.optJSONObject("message");
+        if (message == null) return false;
+        int status = message.optInt("httpStatus", 0);
+        String state = message.optString("status");
+        return (status >= 400 && status < 500) || "registrada_sem_envio".equals(state)
+                || "envio_real_indisponivel".equals(state);
+    }
+    static String failureText(JSONObject result) {
+        JSONObject message = result.optJSONObject("message");
+        if (message != null && "131047".equals(message.optString("errorCode")))
+            return "O prazo de resposta livre do WhatsApp terminou. É necessário um modelo aprovado ou nova mensagem do cliente.";
+        if (rejected(result)) return "O WhatsApp não aceitou o envio. A resposta foi preservada para corrigir e tentar novamente.";
+        return "Sem confirmação do envio. Verifique a mesma tentativa antes de enviar de novo.";
+    }
     private static String normalize(String value) {
         return Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT).trim();

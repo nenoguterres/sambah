@@ -73,12 +73,14 @@ public final class AlertPollingService extends Service {
             NotificationChannel channel = manager.getNotificationChannel(ALERT_CHANNEL);
             boolean enabled = manager.areNotificationsEnabled() && channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
             for (Map.Entry<String, JSONObject> entry : unread.entrySet()) {
+                if (!identity.equals(session.identity()) || Thread.currentThread().isInterrupted()) return;
                 JSONObject item = entry.getValue();
                 String stamp = entry.getKey() + "|" + item.optString("lastInboundMessageId", item.optString("ultimaInteracao", item.optString("updatedAt")));
                 if (previous.contains(stamp)) current.add(stamp);
                 else if (enabled) { showMessage(item); current.add(stamp); }
             }
             // Do not consume an alert while Android has notifications disabled.
+            if (!identity.equals(session.identity()) || Thread.currentThread().isInterrupted()) return;
             session.prefs.edit().putStringSet("seen_messages", current).putLong("monitor_last_success", System.currentTimeMillis()).apply();
             for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
                 String tag = active.getTag();

@@ -10,6 +10,9 @@ O número permanece na API oficial já configurada no servidor.
 - Respostas com confirmação do servidor. `duplicate` sozinho não significa envio bem-sucedido.
 - Uma tentativa sem confirmação mantém o mesmo `manualSendId` ao consultar/repetir,
   inclusive após recriar o processo. Não há reenvio automático de respostas.
+- Quando uma tentativa continua sem confirmação, preparar outro envio exige
+  decisão explícita, com aviso de possível repetição. Rejeições definitivas são
+  diferenciadas de timeout e não são anunciadas como sucesso.
 - Conclusão com confirmação, controle de versão e possibilidade de reabrir.
 - Notificações nativas para mensagens não lidas, com estado de conexão visível.
 - Sessão expirada interrompe o monitoramento e solicita novo login.

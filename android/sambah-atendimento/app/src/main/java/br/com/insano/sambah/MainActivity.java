@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
     private LinearLayout loginPanel, workPanel, inboxPanel, chatPanel, messageList;
     private TextView statusText, emptyText, conversationHeader, chatStatus;
     private EditText usernameInput, passwordInput, phoneInput, searchInput, replyInput;
-    private Button loginButton, logoutButton, notificationButton, replyButton, resolveButton, openFilter, allFilter;
+    private Button loginButton, logoutButton, notificationButton, replyButton, resolveButton, retryButton, openFilter, allFilter;
     private ScrollView messageScroll;
     private ListView inboxList;
     private ArrayAdapter<String> inboxAdapter;
@@ -92,8 +92,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart(); started = true;
         IntentFilter filter = new IntentFilter(AlertPollingService.ACTION_ALERTS_UPDATED);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(updates, filter, RECEIVER_NOT_EXPORTED);
-        else registerReceiver(updates, filter);
+        androidx.core.content.ContextCompat.registerReceiver(this, updates, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
         main.post(refresh);
     }
     @Override protected void onStop() {
@@ -172,6 +171,8 @@ public final class MainActivity extends Activity {
         chatPanel = column(); Button back = button("Voltar às conversas", false); back.setOnClickListener(v -> showInbox()); chatPanel.addView(back, wrap());
         conversationHeader = label("Abrindo conversa…", 18, true); chatPanel.addView(conversationHeader, spaced());
         chatStatus = label("", 13, false); chatStatus.setTextColor(MUTED); chatPanel.addView(chatStatus, spaced());
+        retryButton = button("Preparar nova tentativa", false); retryButton.setVisibility(View.GONE);
+        retryButton.setOnClickListener(v -> prepareNewAttempt()); chatPanel.addView(retryButton, spaced());
         messageScroll = new ScrollView(this); messageScroll.setFillViewport(true);
         messageList = column(); messageList.setPadding(0, dp(10), 0, dp(10)); messageScroll.addView(messageList, new ScrollView.LayoutParams(-1, -2));
         chatPanel.addView(messageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -192,6 +193,7 @@ public final class MainActivity extends Activity {
         executor.execute(() -> {
             try {
                 ApiClient.Result result = api.login(username, password);
+                if (result.status == 401) throw new Exception("Confira o usuário e a senha.");
                 if (!result.ok() || result.cookie.isEmpty()) throw new Exception(result.error());
                 ui(() -> {
                     session.login(username, phone, result.cookie); passwordInput.setText(""); loginButton.setEnabled(true);
@@ -321,11 +323,9 @@ public final class MainActivity extends Activity {
                         session.prefs.edit().remove(session.pendingKey(id)).remove(session.draftKey(id)).apply();
                         if (id.equals(selectedId)) { restoreDraft(); chatStatus.setText("Resposta enviada ao WhatsApp."); }
                     } else {
-                        JSONObject message = result.json.optJSONObject("message");
-                        String status = message == null ? "" : message.optString("status");
-                        // A provider rejection is definitive; an in-flight/unknown result must keep its ID.
-                        if (message != null && !status.isEmpty() && !"sending".equals(status)) session.prefs.edit().remove(session.pendingKey(id)).apply();
-                        if (id.equals(selectedId)) { restoreDraft(); chatStatus.setText("Envio não confirmado. " + result.json.optString("reason", "Verifique antes de tentar novamente.")); }
+                        // A timeout can happen after delivery. Only a definitive rejection releases the ID.
+                        if (ConversationData.rejected(result.json)) session.prefs.edit().remove(session.pendingKey(id)).apply();
+                        if (id.equals(selectedId)) { restoreDraft(); chatStatus.setText(ConversationData.failureText(result.json)); }
                     }
                     if (id.equals(selectedId)) { updateActions(); reloadConversation(); } loadInbox();
                 });
@@ -343,6 +343,18 @@ public final class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this).setTitle("Concluir atendimento?").setMessage("A conversa continuará disponível em Todas.")
                 .setNegativeButton("Voltar", null).setPositiveButton("Concluir", (dialog, which) -> changeStatus("resolve")).show();
+    }
+    private void prepareNewAttempt() {
+        String id = selectedId, identity = session.identity();
+        if (id.isEmpty() || sending.contains(id)) return;
+        new AlertDialog.Builder(this).setTitle("Preparar outra tentativa?")
+                .setMessage("A confirmação anterior não chegou. Confira o histórico: se o cliente já recebeu, outra tentativa pode repetir a mensagem.")
+                .setNegativeButton("Continuar verificando", null)
+                .setPositiveButton("Preparar", (dialog, which) -> {
+                    if (!current(identity) || !id.equals(selectedId)) return;
+                    session.prefs.edit().remove(session.pendingKey(id)).apply(); restoreDraft(); updateActions();
+                    chatStatus.setText("Resposta pronta. Confira o histórico antes de tocar em Responder.");
+                }).show();
     }
     private void changeStatus(String action) {
         String id = selectedId, identity = session.identity(), cookie = session.cookie(); long version = selectedVersion;
@@ -369,6 +381,7 @@ public final class MainActivity extends Activity {
         boolean pending = PendingReply.restore(session.prefs.getString(session.pendingKey(selectedId), "")) != null;
         replyInput.setEnabled(ready && !selectedClosed && !pending);
         replyButton.setEnabled(ready && !selectedClosed); replyButton.setText(pending ? "Verificar envio" : "Responder");
+        retryButton.setVisibility(pending && ready && !selectedClosed ? View.VISIBLE : View.GONE);
         resolveButton.setEnabled(ready); resolveButton.setText(selectedClosed ? "Reabrir" : "Concluir");
     }
     private void showInbox() {
@@ -397,6 +410,7 @@ public final class MainActivity extends Activity {
     }
     private void expireUi() {
         stopService(new Intent(this, AlertPollingService.class)); selectedId = ""; selectionToken++; sending.clear(); updatingStatus.clear();
+        getSystemService(NotificationManager.class).cancelAll();
         allItems = new JSONArray(); renderInbox(); messageList.removeAllViews(); replyInput.setText("");
         showLogin(); statusText.setText("Sessão encerrada. Entre novamente.");
     }

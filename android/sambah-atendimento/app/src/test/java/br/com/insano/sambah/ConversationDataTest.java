@@ -36,4 +36,9 @@ public class ConversationDataTest {
         assertNotEquals(original.id, PendingReply.create("Boa noite!").id);
         assertNull(PendingReply.restore("corrompido"));
     }
+    @Test public void timeoutNeverReleasesAttemptAsThoughItWereRejected() throws Exception {
+        assertFalse(ConversationData.rejected(new JSONObject("{\"enviado\":false,\"message\":{\"status\":\"send_failed\",\"httpStatus\":null}}")));
+        assertFalse(ConversationData.rejected(new JSONObject("{\"enviado\":false,\"duplicate\":true,\"message\":{\"status\":\"sending\"}}")));
+        assertTrue(ConversationData.rejected(new JSONObject("{\"enviado\":false,\"message\":{\"status\":\"meta_error\",\"httpStatus\":400}}")));
+    }
 }
