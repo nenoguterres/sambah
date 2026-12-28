@@ -347,3 +347,31 @@ test("service worker mostra push válido e confirma alerta ao clicar", async () 
   assert.ok(requests.some((item) => item.url === "/api/call-center/alerts/alert_1/acknowledge"));
   assert.ok(requests.some((item) => item.openWindow === payload.url));
 });
+
+test("atualização mantém o mesmo editor, foco, seleção, rascunho e histórico novo", async (t) => {
+  const fixture = await browserFixture();
+  t.after(() => fixture.dom.window.close());
+  const { window, conversation } = fixture;
+  window.document.querySelector(".conversation-item").click();
+  await tick();
+  const editor = window.document.querySelector("#replyText");
+  editor.focus();
+  editor.value = "Resposta em edição";
+  editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  editor.setSelectionRange(3, 8);
+  conversation.mensagens.push({ id: "in_2", direction: "in", text: "Mensagem nova", createdAt: "2026-07-23T12:01:00.000Z" });
+  window.document.querySelector("#refreshButton").click();
+  await tick();
+  assert.equal(window.document.querySelector("#replyText"), editor);
+  assert.equal(window.document.activeElement, editor);
+  assert.equal(editor.value, "Resposta em edição");
+  assert.equal(editor.selectionStart, 3);
+  assert.equal(editor.selectionEnd, 8);
+  assert.match(window.document.querySelector("#messageList").textContent, /Mensagem nova/);
+  editor.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+  assert.equal(fixture.calls.filter(call => call.path.endsWith("/responder")).length, 0);
+  window.document.querySelector("#sendReply").click();
+  await tick();
+  assert.equal(fixture.calls.filter(call => call.path.endsWith("/responder")).length, 1);
+  assert.equal(window.document.querySelector("#sendReply").disabled, false);
+});
