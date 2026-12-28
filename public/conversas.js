@@ -3,6 +3,7 @@ const state = {
   summary: {},
   selectedId: "",
   selectedConversation: null,
+  conversationRequest: 0,
   filter: "all",
   query: "",
   activeRole: "",
@@ -20,7 +21,7 @@ const state = {
 };
 
 const SAMBAH_CONVERSAS_VERSION = "2.0.0";
-const SAMBAH_CONVERSAS_ASSET_VERSION = "20261027-estacao-permanente";
+const SAMBAH_CONVERSAS_ASSET_VERSION = "20261228-editor-estavel";
 const SAMBAH_CONVERSAS_TITLE = "SamBah Central";
 const listEl = document.querySelector("#conversationList");
 const chatEl = document.querySelector("#chatPane");
@@ -280,12 +281,18 @@ function renderList() {
 }
 
 async function openConversation(id, { silent = false, wasNearBottom = true, messageScroll = 0 } = {}) {
+  const request = ++state.conversationRequest;
   state.selectedId = id;
   renderList();
-  if (!silent) chatEl.innerHTML = `<div class="empty-state"><strong>Carregando conversa...</strong></div>`;
+  if (!silent && chatEl.dataset.conversationId !== id) {
+    delete chatEl.dataset.conversationId;
+    state.selectedConversation = null;
+    chatEl.innerHTML = `<div class="empty-state"><strong>Carregando conversa...</strong></div>`;
+  }
   try {
     const response = await authFetch(`/api/conversas/${encodeURIComponent(id)}`, { cache: "no-store" });
     const data = await response.json();
+    if (request !== state.conversationRequest || state.selectedId !== id) return;
     if (!data.ok) throw new Error(data.error || "Conversa nao encontrada");
     state.selectedConversation = data.conversa;
     renderChat(data.conversa, { wasNearBottom, messageScroll });
@@ -293,7 +300,13 @@ async function openConversation(id, { silent = false, wasNearBottom = true, mess
     if (data.conversa.unread) await postConversationAction(id, "read", { quiet: true });
     await acknowledgeOpenAlert(id);
   } catch (error) {
-    if (error.sessionRedirect) return;
+    if (error.sessionRedirect || request !== state.conversationRequest || state.selectedId !== id) return;
+    if (silent && chatEl.dataset.conversationId === id) {
+      state.connectionError = true;
+      renderConnectionStatus();
+      return;
+    }
+    delete chatEl.dataset.conversationId;
     chatEl.innerHTML = `<div class="empty-state"><strong>${escapeHtml(error.message || "Falha ao abrir conversa")}</strong></div>`;
   }
 }
@@ -301,7 +314,8 @@ async function openConversation(id, { silent = false, wasNearBottom = true, mess
 function renderChat(conversa, { wasNearBottom = true, messageScroll = 0 } = {}) {
   const messages = conversa.mensagens || [];
   const draft = loadDraft(conversa.id);
-  chatEl.innerHTML = `
+  const sameConversation = chatEl.dataset.conversationId === conversa.id && chatEl.querySelector("#replyText");
+  const markup = `
     <header class="chat-header">
       <span class="avatar large">${escapeHtml(initialsFor(conversa.nome || conversa.telefone || "WA"))}</span>
       <div class="chat-title">
@@ -320,12 +334,26 @@ function renderChat(conversa, { wasNearBottom = true, messageScroll = 0 } = {}) 
     </section>
     <p class="reply-status" id="replyStatus"></p>
   `;
-  bindChat(conversa);
+  if (sameConversation) {
+    // Atualize histórico/cabeçalho sem desconectar o textarea, foco, cursor ou IME.
+    const updated = document.createElement("template");
+    updated.innerHTML = markup;
+    const menuOpen = chatEl.querySelector("#actionMenu")?.classList.contains("open");
+    for (const selector of [".chat-header", "#messageList"]) {
+      chatEl.querySelector(selector)?.replaceWith(updated.content.querySelector(selector));
+    }
+    if (menuOpen) chatEl.querySelector("#actionMenu")?.classList.add("open");
+    bindChat(conversa, { bindReply: false });
+  } else {
+    chatEl.innerHTML = markup;
+    chatEl.dataset.conversationId = conversa.id;
+    bindChat(conversa);
+  }
   const messageEl = chatEl.querySelector("#messageList");
   if (messageEl) messageEl.scrollTop = wasNearBottom ? messageEl.scrollHeight : messageScroll;
 }
 
-function bindChat(conversa) {
+function bindChat(conversa, { bindReply = true } = {}) {
   chatEl.querySelector("[data-toggle-menu]")?.addEventListener("click", () => chatEl.querySelector("#actionMenu")?.classList.toggle("open"));
   chatEl.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => handleAction(conversa, button.dataset.action)));
   chatEl.querySelectorAll("[data-delete-message]").forEach((button) => {
@@ -333,10 +361,11 @@ function bindChat(conversa) {
       deleteMessage(conversa.id, button.dataset.deleteMessage);
     });
   });
+  if (!bindReply) return;
   const reply = chatEl.querySelector("#replyText");
   reply?.addEventListener("input", () => saveDraft(conversa.id, reply.value));
   reply?.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     sendReply(conversa.id);
   });
@@ -396,12 +425,15 @@ async function postConversationAction(id, action, { body = {}, quiet = false } =
 }
 
 async function sendReply(id) {
-  if (state.sending) return;
+  if (state.sending || chatEl.dataset.conversationId !== id) return;
   const textarea = chatEl.querySelector("#replyText");
   const status = chatEl.querySelector("#replyStatus");
-  const text = textarea?.value.trim() || "";
+  const originalText = textarea?.value || "";
+  const text = originalText.trim();
   if (!text) return;
   state.sending = true;
+  const sendButton = chatEl.querySelector("#sendReply");
+  if (sendButton) sendButton.disabled = true;
   state.pendingManualSendId ||= `manual:${id}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
   try {
     const response = await authFetch(`/api/conversas/${encodeURIComponent(id)}/responder`, {
@@ -412,8 +444,10 @@ async function sendReply(id) {
     const data = await response.json();
     if (!data.ok) throw new Error(data.error || data.reason || "send_failed");
     if (data.enviado === true || data.duplicate === true) {
-      textarea.value = "";
-      clearDraft(id);
+      if (loadDraft(id) === originalText || (!loadDraft(id) && textarea.value === originalText)) {
+        textarea.value = "";
+        clearDraft(id);
+      }
       state.pendingManualSendId = "";
     }
     if (status) status.textContent = data.enviado ? "Mensagem enviada." : manualSendFailureText(data);
@@ -423,6 +457,8 @@ async function sendReply(id) {
     if (status) status.textContent = error.message || "Falha real no envio.";
   } finally {
     state.sending = false;
+    const currentSendButton = chatEl.querySelector("#sendReply");
+    if (currentSendButton) currentSendButton.disabled = false;
   }
 }
 

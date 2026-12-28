@@ -161,6 +161,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     show: false,
+    skipTaskbar: false,
     backgroundColor: "#0b141a",
     title: "SamBah Central",
     icon: iconPath(),
@@ -183,8 +184,8 @@ function createWindow() {
   mainWindow.on("close", event => {
     if (quitting) return;
     event.preventDefault();
-    mainWindow.hide();
-    notify("SamBah continua ativo", "A central permaneceu aberta na bandeja do sistema.");
+    mainWindow.minimize();
+    notify("SamBah continua ativo", "A central ficou minimizada na barra de tarefas.");
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

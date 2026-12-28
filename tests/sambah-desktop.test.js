@@ -37,7 +37,9 @@ test("SamBah Desktop permanece ativo, inicia com o sistema e recupera conexao", 
 
   assert.match(main, /setLoginItemSettings/);
   assert.match(main, /\.config", "autostart/);
-  assert.match(main, /event\.preventDefault\(\);\s*mainWindow\.hide\(\)/);
+  assert.match(main, /event\.preventDefault\(\);\s*mainWindow\.minimize\(\)/);
+  assert.match(main, /skipTaskbar: false/);
+  assert.doesNotMatch(main, /mainWindow\.hide\(\)/);
   assert.match(main, /setTimeout\(loadSamBah, 15000\)/);
   assert.match(main, /backgroundThrottling: false/);
   assert.match(main, /prevent-app-suspension/);
