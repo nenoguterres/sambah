@@ -3,6 +3,7 @@ const state = {
   summary: {},
   selectedId: "",
   selectedConversation: null,
+  conversationRequest: 0,
   filter: "all",
   query: "",
   activeRole: "",
@@ -11,7 +12,7 @@ const state = {
   sending: false,
   drafts: new Map(),
   pushSubscription: null,
-  pendingManualSendId: "",
+  pendingSends: new Map(),
   deletingMessageIds: new Set(),
   lastAttentionTotal: 0,
   connectionError: false,
@@ -20,7 +21,7 @@ const state = {
 };
 
 const SAMBAH_CONVERSAS_VERSION = "2.0.0";
-const SAMBAH_CONVERSAS_ASSET_VERSION = "20261027-estacao-permanente";
+const SAMBAH_CONVERSAS_ASSET_VERSION = "20261228-conversas-2";
 const SAMBAH_CONVERSAS_TITLE = "SamBah Central";
 const listEl = document.querySelector("#conversationList");
 const chatEl = document.querySelector("#chatPane");
@@ -280,20 +281,32 @@ function renderList() {
 }
 
 async function openConversation(id, { silent = false, wasNearBottom = true, messageScroll = 0 } = {}) {
+  const request = ++state.conversationRequest;
   state.selectedId = id;
   renderList();
-  if (!silent) chatEl.innerHTML = `<div class="empty-state"><strong>Carregando conversa...</strong></div>`;
+  if (!silent && chatEl.dataset.conversationId !== id) {
+    delete chatEl.dataset.conversationId;
+    state.selectedConversation = null;
+    chatEl.innerHTML = `<div class="empty-state"><strong>Carregando conversa...</strong></div>`;
+  }
   try {
     const response = await authFetch(`/api/conversas/${encodeURIComponent(id)}`, { cache: "no-store" });
     const data = await response.json();
+    if (request !== state.conversationRequest || state.selectedId !== id) return;
     if (!data.ok) throw new Error(data.error || "Conversa nao encontrada");
     state.selectedConversation = data.conversa;
     renderChat(data.conversa, { wasNearBottom, messageScroll });
-    document.dispatchEvent(new CustomEvent("sambah:conversation-opened", { detail: { id: data.conversa.id } }));
+    if (!silent) document.dispatchEvent(new CustomEvent("sambah:conversation-opened", { detail: { id: data.conversa.id } }));
     if (data.conversa.unread) await postConversationAction(id, "read", { quiet: true });
     await acknowledgeOpenAlert(id);
   } catch (error) {
-    if (error.sessionRedirect) return;
+    if (error.sessionRedirect || request !== state.conversationRequest || state.selectedId !== id) return;
+    if (silent && chatEl.dataset.conversationId === id) {
+      state.connectionError = true;
+      renderConnectionStatus();
+      return;
+    }
+    delete chatEl.dataset.conversationId;
     chatEl.innerHTML = `<div class="empty-state"><strong>${escapeHtml(error.message || "Falha ao abrir conversa")}</strong></div>`;
   }
 }
@@ -301,7 +314,8 @@ async function openConversation(id, { silent = false, wasNearBottom = true, mess
 function renderChat(conversa, { wasNearBottom = true, messageScroll = 0 } = {}) {
   const messages = conversa.mensagens || [];
   const draft = loadDraft(conversa.id);
-  chatEl.innerHTML = `
+  const sameConversation = chatEl.dataset.conversationId === conversa.id && chatEl.querySelector("#replyText");
+  const markup = `
     <header class="chat-header">
       <span class="avatar large">${escapeHtml(initialsFor(conversa.nome || conversa.telefone || "WA"))}</span>
       <div class="chat-title">
@@ -320,12 +334,26 @@ function renderChat(conversa, { wasNearBottom = true, messageScroll = 0 } = {}) 
     </section>
     <p class="reply-status" id="replyStatus"></p>
   `;
-  bindChat(conversa);
+  if (sameConversation) {
+    // Atualize histórico/cabeçalho sem desconectar o textarea, foco, cursor ou IME.
+    const updated = document.createElement("template");
+    updated.innerHTML = markup;
+    const menuOpen = chatEl.querySelector("#actionMenu")?.classList.contains("open");
+    for (const selector of [".chat-header", "#messageList"]) {
+      chatEl.querySelector(selector)?.replaceWith(updated.content.querySelector(selector));
+    }
+    if (menuOpen) chatEl.querySelector("#actionMenu")?.classList.add("open");
+    bindChat(conversa, { bindReply: false });
+  } else {
+    chatEl.innerHTML = markup;
+    chatEl.dataset.conversationId = conversa.id;
+    bindChat(conversa);
+  }
   const messageEl = chatEl.querySelector("#messageList");
   if (messageEl) messageEl.scrollTop = wasNearBottom ? messageEl.scrollHeight : messageScroll;
 }
 
-function bindChat(conversa) {
+function bindChat(conversa, { bindReply = true } = {}) {
   chatEl.querySelector("[data-toggle-menu]")?.addEventListener("click", () => chatEl.querySelector("#actionMenu")?.classList.toggle("open"));
   chatEl.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => handleAction(conversa, button.dataset.action)));
   chatEl.querySelectorAll("[data-delete-message]").forEach((button) => {
@@ -333,10 +361,11 @@ function bindChat(conversa) {
       deleteMessage(conversa.id, button.dataset.deleteMessage);
     });
   });
+  if (!bindReply) return;
   const reply = chatEl.querySelector("#replyText");
   reply?.addEventListener("input", () => saveDraft(conversa.id, reply.value));
   reply?.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     sendReply(conversa.id);
   });
@@ -396,33 +425,47 @@ async function postConversationAction(id, action, { body = {}, quiet = false } =
 }
 
 async function sendReply(id) {
-  if (state.sending) return;
+  if (state.sending || chatEl.dataset.conversationId !== id) return;
   const textarea = chatEl.querySelector("#replyText");
   const status = chatEl.querySelector("#replyStatus");
-  const text = textarea?.value.trim() || "";
+  const originalText = textarea?.value || "";
+  const text = originalText.trim();
   if (!text) return;
   state.sending = true;
-  state.pendingManualSendId ||= `manual:${id}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const sendButton = chatEl.querySelector("#sendReply");
+  if (sendButton) sendButton.disabled = true;
+  // Uma resposta de rede perdida não significa que o envio falhou.
+  const pending = state.pendingSends.get(id);
+  const manualSendId = pending?.text === text ? pending.manualSendId
+    : `manual:${id}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  state.pendingSends.set(id, { text, manualSendId });
+  status.textContent = "Enviando...";
   try {
     const response = await authFetch(`/api/conversas/${encodeURIComponent(id)}/responder`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, manualSendId: state.pendingManualSendId })
+      body: JSON.stringify({ text, manualSendId })
     });
     const data = await response.json();
     if (!data.ok) throw new Error(data.error || data.reason || "send_failed");
-    if (data.enviado === true || data.duplicate === true) {
-      textarea.value = "";
+    const result = data.message?.status || data.reason;
+    const accepted = result ? ["sent", "delivered", "read"].includes(result) : data.enviado === true;
+    if (accepted || isFailedStatus(result) || result === "mock_logged") state.pendingSends.delete(id);
+    if (accepted && (loadDraft(id) || textarea.value) === originalText) {
       clearDraft(id);
-      state.pendingManualSendId = "";
+      const current = chatEl.querySelector("#replyText");
+      if (chatEl.dataset.conversationId === id && current?.value === originalText) current.value = "";
     }
-    if (status) status.textContent = data.enviado ? "Mensagem enviada." : manualSendFailureText(data);
+    status.textContent = accepted ? "Envio aceito. Confira a entrega no histórico."
+      : result === "sending" ? "Envio em andamento." : manualSendFailureText(data);
     await refreshInbox({ initial: false });
   } catch (error) {
     if (error.sessionRedirect) return;
-    if (status) status.textContent = error.message || "Falha real no envio.";
+    status.textContent = "Envio não confirmado. Verifique o histórico antes de tentar novamente.";
   } finally {
     state.sending = false;
+    const currentSendButton = chatEl.querySelector("#sendReply");
+    if (currentSendButton) currentSendButton.disabled = false;
   }
 }
 
@@ -521,7 +564,7 @@ async function requestScreenWakeLock() {
 
 function renderPushPanel() {
   if (!pushPanelEl) return;
-  pushPanelEl.innerHTML = `<button type="button" id="enablePush">Ativar alertas neste celular</button>`;
+  pushPanelEl.innerHTML = `<button type="button" id="enablePush">Ativar alertas neste dispositivo</button>`;
   pushPanelEl.querySelector("#enablePush")?.addEventListener("click", enablePush);
 }
 
@@ -543,7 +586,7 @@ async function enablePush() {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") return;
   const result = await ensurePushSubscription();
-  window.alert(result.ok ? "Alertas ativados neste celular." : result.message || "Não foi possível ativar alertas.");
+  window.alert(result.ok ? "Alertas ativados neste dispositivo." : result.message || "Não foi possível ativar alertas.");
 }
 
 async function recoverPushSubscription() {
@@ -639,13 +682,22 @@ function clearDraft(id) {
   localStorage.removeItem(draftKey(id));
 }
 
+function isFailedStatus(status) {
+  return ["failed", "send_failed", "meta_send_failed", "meta_error", "meta_configuration_incomplete",
+    "registrada_sem_envio", "envio_real_indisponivel"].includes(status);
+}
+
+function isUnconfirmed(status) {
+  return ["meta_timeout", "meta_request_failed", "meta_missing_message_id"].includes(status);
+}
+
 function renderMessage(message) {
-  const errorDetail = message.direction === "out" && message.errorMessage
-    ? `<span class="message-error">${escapeHtml(metaErrorLabel(message))}</span>`
+  const errorDetail = message.direction === "out" && (isFailedStatus(message.status) || isUnconfirmed(message.status) || message.errorMessage)
+    ? `<span class="message-error">${escapeHtml(manualSendFailureText({ message }))}</span>`
     : "";
   return `<article class="message ${message.direction === "out" ? "out" : "in"}">
     <p>${escapeHtml(displayMessageText(message))}</p>
-    <small>${escapeHtml(formatTime(message.createdAt))} · ${escapeHtml(message.status || "")}</small>
+    <small>${escapeHtml(formatTime(message.createdAt))} · ${escapeHtml(labelStatus(message.status))}</small>
     ${errorDetail}
     ${state.activeRole === "ADMIN" ? `<button class="message-delete" type="button" data-delete-message="${escapeAttr(message.id || "")}" title="Excluir mensagem">Excluir</button>` : ""}
   </article>`;
@@ -666,19 +718,31 @@ function displayMessageText(message = {}) {
 }
 
 function manualSendFailureText(data = {}) {
-  const error = data.sendResult?.response?.error || {};
+  const error = data.message?.statusPayload?.errors?.[0] || data.sendResult?.response?.error || {};
   const code = error.code || data.message?.errorCode || "";
-  const message = error.message || data.message?.errorMessage || data.sendResult?.error || "";
-  if (message) return `Falha no WhatsApp${code ? ` (${code})` : ""}: ${message}`;
-  return `Mensagem não enviada: ${data.reason || "falha desconhecida"}`;
-}
-
-function metaErrorLabel(message = {}) {
-  return `Erro Meta${message.errorCode ? ` ${message.errorCode}` : ""}: ${message.errorMessage}`;
+  const message = error.message || error.title || data.message?.errorMessage || data.sendResult?.error;
+  const reason = data.message?.status || data.reason;
+  if (isUnconfirmed(reason)) return "Envio não confirmado pela Meta. Confira o histórico antes de reenviar.";
+  if (reason === "meta_configuration_incomplete") return "Envio indisponível. A configuração da Meta está incompleta.";
+  if (reason === "registrada_sem_envio") return "Mensagem apenas registrada. O envio está desativado.";
+  if (reason === "envio_real_indisponivel" && !message) return "Envio indisponível. Verifique a conexão com a Meta.";
+  return `Falha no WhatsApp${code ? ` (${code})` : ""}: ${message || "motivo não informado."}`;
 }
 
 function labelStatus(status = "") {
+  if (isUnconfirmed(status)) return "Sem confirmação";
   return {
+    meta_error: "Falha no envio",
+    meta_configuration_incomplete: "Não enviada",
+    sending: "Enviando",
+    sent: "Enviada",
+    delivered: "Entregue",
+    read: "Lida",
+    failed: "Falha na entrega",
+    send_failed: "Falha no envio",
+    meta_send_failed: "Falha no envio",
+    registrada_sem_envio: "Não enviada",
+    envio_real_indisponivel: "Não enviada",
     nova: "Nova",
     lida: "Lida",
     aguardando_equipe: "Aguardando equipe",
@@ -745,7 +809,7 @@ async function resetInitialQueue() {
 }
 
 function initialsFor(value = "") {
-  return String(value).trim().split(/\s+/).slice(0, 2).map((part) => part[0] || "").join("").toUpperCase() || "WA";
+  return String(value).trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0] || "").join("").toUpperCase() || "WA";
 }
 
 function formatTime(value = "") {

@@ -42,6 +42,32 @@ test("fallback sem matchMedia também protege a largura móvel", async () => {
   assert.deepEqual(executeController(source, { width: 720, withMatchMedia: false }), []);
 });
 
+test("redimensionar remove a barra no celular e restaura no desktop", async () => {
+  const source = await loadController();
+  let resize;
+  let mounted = false;
+  const classes = new Set();
+  const window = {
+    matchMedia: () => ({ matches: false, addEventListener: (_, handler) => { resize = handler; } }),
+    renderSambahShell() {
+      mounted = true;
+      classes.add("sambah-shell-mounted");
+      classes.add("sambah-shell-collapsed");
+    }
+  };
+  const document = {
+    querySelector: selector => selector === ".sambah-shell" && { remove() { mounted = false; } },
+    body: { classList: { remove: (...names) => names.forEach(name => classes.delete(name)) } }
+  };
+  vm.runInNewContext(source, { window, document });
+  assert.equal(mounted, true);
+  resize({ matches: true });
+  assert.equal(mounted, false);
+  assert.equal(classes.size, 0);
+  resize({ matches: false });
+  assert.equal(mounted, true);
+});
+
 test("HTML carrega o controlador responsivo depois do shell", async () => {
   const html = await readFile("public/conversas.html", "utf8");
   const shellIndex = html.indexOf('src="/admin/assets/sambah-shell.js"');

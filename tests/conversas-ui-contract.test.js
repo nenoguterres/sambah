@@ -85,7 +85,9 @@ async function browserFixture(fixtureOptions = {}) {
       if (response.ok) conversation.mensagens = [];
       return response;
     }
-    if (path === "/api/conversas/wa_1/responder") return jsonResponse({ ok: true, enviado: true });
+    if (path === "/api/conversas/wa_1/responder") {
+      return fixtureOptions.reply?.() ?? jsonResponse({ ok: true, enviado: true });
+    }
     if (path === "/api/call-center/alerts?unreadOnly=true") return jsonResponse({ alerts: [] });
     return jsonResponse({ ok: true });
   };
@@ -202,6 +204,87 @@ test("abrir conversa não lida usa a API persistente de leitura", async (t) => {
   await tick();
   const read = fixture.calls.find((call) => call.path === "/api/conversas/wa_1/read");
   assert.equal(read.options.method, "POST");
+});
+
+test("falha posterior da Meta mostra o motivo sem apagar o rascunho em uma repetição", async (t) => {
+  const message = {
+    id: "out_1", direction: "out", text: "Teste", status: "failed", sent: true,
+    statusPayload: { errors: [{ code: 12345, title: "Entrega recusada" }] }
+  };
+  const fixture = await browserFixture({
+    reply: () => jsonResponse({ ok: true, duplicate: true, enviado: true, message })
+  });
+  t.after(() => fixture.dom.window.close());
+  const { document } = fixture.window;
+  fixture.conversation.mensagens.push(message);
+  fixture.conversation.nome = "\u{1F600}";
+  document.querySelector(".conversation-item").click();
+  await tick();
+  assert.equal(document.querySelector(".chat-header .avatar").textContent, fixture.conversation.nome);
+  assert.match(document.querySelector(".message-error").textContent, /12345.*Entrega recusada/);
+  const editor = document.querySelector("#replyText");
+  editor.value = "Teste";
+  editor.dispatchEvent(new fixture.window.Event("input"));
+  document.querySelector("#sendReply").click();
+  await tick();
+  assert.equal(editor.value, "Teste");
+  assert.match(document.querySelector("#replyStatus").textContent, /Entrega recusada/);
+  document.querySelector("#sendReply").click();
+  await tick();
+  const ids = fixture.calls.filter(c => c.path.endsWith("/responder")).map(c => JSON.parse(c.options.body).manualSendId);
+  assert.equal(new Set(ids).size, 2);
+});
+
+test("envio incerto reutiliza a chave apenas para o mesmo texto e preserva o próximo rascunho", async (t) => {
+  let finish;
+  const response = new Promise(resolve => { finish = resolve; });
+  let attempts = 0;
+  const fixture = await browserFixture({ reply: () => {
+    if (++attempts <= 2) throw new Error("offline");
+    return response;
+  } });
+  t.after(() => fixture.dom.window.close());
+  const { document } = fixture.window;
+  document.querySelector(".conversation-item").click();
+  await tick();
+  const editor = document.querySelector("#replyText");
+  const type = text => {
+    editor.value = text;
+    editor.dispatchEvent(new fixture.window.Event("input"));
+  };
+  const button = document.querySelector("#sendReply");
+  type("Teste");
+  button.click();
+  await tick();
+  button.click();
+  await tick();
+  type("Novo texto");
+  button.click();
+  assert.equal(button.disabled, true);
+  type("Próxima resposta");
+  finish(jsonResponse({ ok: true, enviado: true, message: { status: "sent" } }));
+  await tick();
+  const ids = fixture.calls.filter(c => c.path.endsWith("/responder")).map(c => JSON.parse(c.options.body).manualSendId);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[1], ids[2]);
+  assert.equal(editor.value, "Próxima resposta");
+  assert.equal(button.disabled, false);
+});
+
+test("atualização silenciosa não reabre o chat após voltar à lista pelo celular", async (t) => {
+  const fixture = await browserFixture();
+  t.after(() => fixture.dom.window.close());
+  const { window } = fixture;
+  window.innerWidth = 390;
+  window.eval(await readFile("public/mobile-inbox.js", "utf8"));
+  const { document } = window;
+  document.querySelector(".conversation-item").click();
+  await tick();
+  assert.ok(document.body.classList.contains("conversation-mobile-chat-open"));
+  document.querySelector("[data-mobile-back]").click();
+  document.querySelector("#refreshButton").click();
+  await tick();
+  assert.equal(document.body.classList.contains("conversation-mobile-chat-open"), false);
 });
 
 test("exclusão individual respeita permissão, cancelamento e usa somente a rota da mensagem", async (t) => {
@@ -346,4 +429,32 @@ test("service worker mostra push válido e confirma alerta ao clicar", async () 
   await clickWork;
   assert.ok(requests.some((item) => item.url === "/api/call-center/alerts/alert_1/acknowledge"));
   assert.ok(requests.some((item) => item.openWindow === payload.url));
+});
+
+test("atualização mantém o mesmo editor, foco, seleção, rascunho e histórico novo", async (t) => {
+  const fixture = await browserFixture();
+  t.after(() => fixture.dom.window.close());
+  const { window, conversation } = fixture;
+  window.document.querySelector(".conversation-item").click();
+  await tick();
+  const editor = window.document.querySelector("#replyText");
+  editor.focus();
+  editor.value = "Resposta em edição";
+  editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  editor.setSelectionRange(3, 8);
+  conversation.mensagens.push({ id: "in_2", direction: "in", text: "Mensagem nova", createdAt: "2026-07-23T12:01:00.000Z" });
+  window.document.querySelector("#refreshButton").click();
+  await tick();
+  assert.equal(window.document.querySelector("#replyText"), editor);
+  assert.equal(window.document.activeElement, editor);
+  assert.equal(editor.value, "Resposta em edição");
+  assert.equal(editor.selectionStart, 3);
+  assert.equal(editor.selectionEnd, 8);
+  assert.match(window.document.querySelector("#messageList").textContent, /Mensagem nova/);
+  editor.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+  assert.equal(fixture.calls.filter(call => call.path.endsWith("/responder")).length, 0);
+  window.document.querySelector("#sendReply").click();
+  await tick();
+  assert.equal(fixture.calls.filter(call => call.path.endsWith("/responder")).length, 1);
+  assert.equal(window.document.querySelector("#sendReply").disabled, false);
 });

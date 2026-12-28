@@ -51,12 +51,17 @@ body.sambah-shell-mounted .app {
 .sidebar {
   position: sticky;
   top: 0;
-  display: grid;
-  grid-template-rows: auto auto auto auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
   min-width: 0;
   height: 100vh;
   border-right: 1px solid var(--line);
   background: var(--panel);
+}
+
+.sidebar > :not(.conversation-list) {
+  flex: none;
 }
 
 .push-panel {
@@ -283,6 +288,12 @@ body.sambah-shell-mounted .app {
   display: none;
 }
 
+.human-alert-panel > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .human-alert-panel.pulse {
   animation: human-alert-pulse 0.9s ease-in-out 2;
 }
@@ -380,6 +391,8 @@ body.sambah-shell-mounted .app {
 }
 
 .conversation-list {
+  flex: 1 0 100px;
+  min-height: 0;
   overflow-y: auto;
 }
 
@@ -684,6 +697,7 @@ body.sambah-shell-mounted .app {
 
 .reply-status {
   min-height: 28px;
+  overflow-wrap: anywhere;
   margin: 0;
   padding: 0 16px 10px;
   background: var(--panel-2);
